@@ -68,44 +68,97 @@ renderCategories();renderMenu();renderCart();renderOwner();
 import { getApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
 import { getAI, GoogleAIBackend, getLiveGenerativeModel, ResponseModality, startAudioConversation } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-ai.js";
 
-let liveSession=null, voiceController=null, voiceBusy=false;
-const voiceStatus=document.getElementById("voiceStatus");
-const voiceButton=document.getElementById("voiceButton");
-function setVoiceStatus(message){if(voiceStatus)voiceStatus.textContent=message;}
-window.toggleVoice=async function(){
-  if(voiceBusy)return;
-  if(voiceController){
-    voiceBusy=true; voiceButton.disabled=true; setVoiceStatus("Stopping the voice assistant…");
-    try{await voiceController.stop();}catch(e){console.warn("Voice stop:",e);}
-    try{if(liveSession?.close)await liveSession.close();}catch(e){}
-    voiceController=null;liveSession=null;voiceBusy=false;voiceButton.disabled=false;
-    voiceButton.textContent="🎙️ Talk";setVoiceStatus("Voice assistant stopped. Tap Talk to speak again.");return;
+let liveSession = null;
+let voiceController = null;
+let voiceBusy = false;
+const voiceStatus = document.getElementById("voiceStatus");
+const voiceButton = document.getElementById("voiceButton");
+
+function setVoiceStatus(message) {
+  if (voiceStatus) voiceStatus.textContent = message;
+}
+function explainVoiceError(error) {
+  const name = error?.name || "";
+  const code = error?.code || "";
+  const message = error?.message || String(error || "Unknown error");
+  if (!window.isSecureContext) return "Microphone access requires the HTTPS website. Open the GitHub Pages link.";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") return "Microphone permission is blocked. Click the lock icon beside the website address, allow Microphone, then reload.";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "No microphone was detected. Connect a microphone and try again.";
+  if (name === "NotReadableError" || name === "TrackStartError") return "The microphone is busy in another app or browser tab. Close other apps using it and retry.";
+  if (code === "api-not-enabled" || /API.*not.*enabled/i.test(message)) return "Firebase AI API is not enabled for this project. Check Firebase AI Logic setup.";
+  if (code === "fetch-error" || /app.?check|403|permission denied/i.test(message)) return "Firebase blocked the AI request. Check App Check registration for this website and try again.";
+  if (/model|not found|404/i.test(message)) return "The selected Gemini Live model is unavailable. Check the model/API access in Firebase AI Logic.";
+  return message;
+}
+
+window.toggleVoice = async function () {
+  if (voiceBusy) return;
+  if (voiceController) {
+    voiceBusy = true;
+    voiceButton.disabled = true;
+    setVoiceStatus("Stopping the voice assistant…");
+    try { await voiceController.stop(); } catch (e) { console.warn("Voice stop:", e); }
+    try { if (liveSession?.close) await liveSession.close(); } catch (e) {}
+    voiceController = null;
+    liveSession = null;
+    voiceBusy = false;
+    voiceButton.disabled = false;
+    voiceButton.textContent = "🎙️ Talk";
+    setVoiceStatus("Stopped. Tap Talk to start again.");
+    return;
   }
-  voiceBusy=true;voiceButton.disabled=true;voiceButton.textContent="Connecting…";
-  setVoiceStatus("Connecting to the female AI receptionist…");
-  try{
-    const ai=getAI(getApp(),{backend:new GoogleAIBackend()});
-    const model=getLiveGenerativeModel(ai,{
-      model:"gemini-3.1-flash-live-preview",
-      generationConfig:{
-        responseModalities:[ResponseModality.AUDIO],
-        speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Aoede"}}}
+
+  voiceBusy = true;
+  voiceButton.disabled = true;
+  voiceButton.textContent = "Connecting…";
+  setVoiceStatus("Checking microphone permission…");
+  let permissionStream = null;
+
+  try {
+    if (!window.isSecureContext) throw new Error("Microphone access requires HTTPS.");
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser does not support microphone access. Use an updated Chrome browser.");
+
+    // Request permission immediately from the Talk button click.
+    permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    permissionStream.getTracks().forEach(track => track.stop());
+    permissionStream = null;
+
+    setVoiceStatus("Connecting to the female AI receptionist…");
+    const app = getApp();
+    const ai = getAI(app, { backend: new GoogleAIBackend() });
+    const model = getLiveGenerativeModel(ai, {
+      model: "gemini-3.1-flash-live-preview",
+      generationConfig: {
+        responseModalities: [ResponseModality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } }
+        }
       },
-      systemInstruction:"You are TableMate, a warm, polite female restaurant receptionist. Speak naturally and concisely. Help customers understand the restaurant menu, prices, dietary choices, ordering steps and table reservations. The current demo menu is: Paneer Tikka ₹220, Crispy Corn ₹160, Veg Biryani ₹240, Butter Naan & Dal ₹210, Chocolate Brownie ₹130, Mango Lassi ₹90. This is a demo. Never claim an order or reservation has been placed; direct the customer to use the website forms. Ask one question at a time. Reply in the language the customer uses, including Hindi or English."
+      systemInstruction: "You are TableMate, a warm, polite female restaurant receptionist. Speak naturally and concisely. Help customers understand the restaurant menu, prices, dietary choices, ordering steps and table reservations. The current demo menu is: Paneer Tikka ₹220, Crispy Corn ₹160, Veg Biryani ₹240, Butter Naan & Dal ₹210, Chocolate Brownie ₹130, Mango Lassi ₹90. This is a demo. Never claim an order or reservation has been placed; direct the customer to use the website forms. Ask one question at a time. Reply in the language the customer uses, including Hindi or English."
     });
-    liveSession=await model.connect();
-    voiceController=await startAudioConversation(liveSession);
-    voiceButton.textContent="■ Stop";
+
+    liveSession = await model.connect();
+    voiceController = await startAudioConversation(liveSession);
+    voiceButton.textContent = "■ Stop";
     setVoiceStatus("Listening. Speak naturally — the female AI receptionist will reply aloud.");
-  }catch(error){
-    console.error("TableMate voice assistant:",error);
-    voiceController=null;liveSession=null;
-    voiceButton.textContent="🎙️ Talk";
-    setVoiceStatus(error?.message?("Could not start voice: "+error.message):"Could not start voice. Check microphone permission and try again.");
-    alert("Voice assistant could not start. Please check microphone permission and try again. "+(error?.message||""));
-  }finally{voiceBusy=false;voiceButton.disabled=false;}
+  } catch (error) {
+    console.error("TableMate voice assistant error:", error);
+    if (permissionStream) permissionStream.getTracks().forEach(track => track.stop());
+    try { if (liveSession?.close) await liveSession.close(); } catch (e) {}
+    liveSession = null;
+    voiceController = null;
+    voiceButton.textContent = "🎙️ Talk";
+    const friendly = explainVoiceError(error);
+    setVoiceStatus("Voice could not start: " + friendly);
+  } finally {
+    voiceBusy = false;
+    voiceButton.disabled = false;
+  }
 };
-window.addEventListener("beforeunload",()=>{try{voiceController?.stop();liveSession?.close?.();}catch(e){}});
+
+window.addEventListener("beforeunload", () => {
+  try { voiceController?.stop(); liveSession?.close?.(); } catch (e) {}
+});
 </script>
 
 </body></html>
